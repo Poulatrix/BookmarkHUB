@@ -353,6 +353,38 @@ async function fetchInstagramEmbedMetadata(
   return {};
 }
 
+// Secours externe : Microlink renvoie titre, description et image pour les sites qui bloquent les serveurs.
+// Optionnel : MICROLINK_API_KEY (variable d'environnement) pour dépasser la limite gratuite.
+async function fetchMicrolinkMetadata(
+  urlStr: string
+): Promise<{ title?: string; description?: string; imageUrl?: string; author?: string; siteName?: string }> {
+  try {
+    const apiKey = process.env.MICROLINK_API_KEY;
+    const endpoint = apiKey ? "https://pro.microlink.io/" : "https://api.microlink.io/";
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
+    const resp = await fetch(`${endpoint}?url=${encodeURIComponent(urlStr)}`, {
+      signal: controller.signal,
+      headers: apiKey ? { "x-api-key": apiKey } : {},
+    });
+    clearTimeout(timeoutId);
+    if (!resp.ok) return {};
+    const json: any = await resp.json();
+    const d = json?.data;
+    if (!d) return {};
+    const img = typeof d.image?.url === "string" ? d.image.url : "";
+    return {
+      title: typeof d.title === "string" ? d.title : undefined,
+      description: typeof d.description === "string" ? d.description : undefined,
+      imageUrl: img && !isGenericIconUrl(img) ? img : undefined,
+      author: typeof d.author === "string" ? d.author : undefined,
+      siteName: typeof d.publisher === "string" ? d.publisher : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
 // Specialized scraper using Cheerio and multi-strategy crawler
 export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetadata> {
   let parsedUrl: URL;
@@ -395,8 +427,10 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
         "Twitterbot/1.0",
       ]
     : [
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
+        "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+        "Twitterbot/1.0",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
       ];
 
   let rawHtml = "";
@@ -437,12 +471,15 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
           }
           isBotBlocked = true;
         }
-      } else if (resp.status === 401 || resp.status === 403 || resp.status === 404 || resp.status === 429) {
+      } else if (
+        resp.status === 401 ||
+        resp.status === 403 ||
+        resp.status === 404 ||
+        resp.status === 429 ||
+        resp.status === 503
+      ) {
+        // Bloqué avec ce User-Agent : on essaie le suivant (bots d'aperçu autorisés par beaucoup de sites)
         isBotBlocked = true;
-        // Non-social sites with WAF 403/429 won't suddenly allow another bot UA
-        if (!isSocial) {
-          break;
-        }
       }
     } catch {
       // Continue to next UA fallback
@@ -473,6 +510,12 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
     } catch {
       // ignore oembed failure
     }
+  }
+
+  // Fallback : page bloquée ou vide -> Microlink (tous sites, pas seulement les réseaux sociaux)
+  let microlinkData: { title?: string; description?: string; imageUrl?: string; author?: string; siteName?: string } = {};
+  if (!rawHtml || isBotBlocked) {
+    microlinkData = await fetchMicrolinkMetadata(normalizedUrl);
   }
 
   // Load DOM using Cheerio
@@ -694,6 +737,22 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
     if (!extractedImage && oembedData.thumbnail_url && !isGenericIconUrl(oembedData.thumbnail_url)) {
       extractedImage = oembedData.thumbnail_url;
     }
+  }
+
+  if ((!extractedTitle || isBlockedSocialTitle(extractedTitle)) && microlinkData.title) {
+    extractedTitle = microlinkData.title;
+  }
+  if ((!extractedDesc || isBlockedSocialTitle(extractedDesc)) && microlinkData.description) {
+    extractedDesc = microlinkData.description;
+  }
+  if (!extractedAuthor && microlinkData.author) {
+    extractedAuthor = microlinkData.author;
+  }
+  if (!extractedSiteName && microlinkData.siteName) {
+    extractedSiteName = microlinkData.siteName;
+  }
+  if (!extractedImage && microlinkData.imageUrl) {
+    extractedImage = microlinkData.imageUrl;
   }
 
   if (!extractedImage && fallbackIconImage) {
