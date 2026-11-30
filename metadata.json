@@ -1,0 +1,6 @@
+{
+  "name": "Bookmark Manager IA",
+  "description": "SaaS intelligent de gestion, résumé et recherche sémantique vectorielle de liens avec Gemini et Firebase",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

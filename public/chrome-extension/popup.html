@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bookmark Manager IA</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="popup-container">
+    <!-- Header -->
+    <header class="header">
+      <div class="logo">
+        <svg class="icon-sparkle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/>
+        </svg>
+        <span>Bookmark Manager IA</span>
+      </div>
+      <div id="auth-badge" class="badge badge-disconnected">Non connecté</div>
+    </header>
+
+    <!-- Auth Section (if not logged in) -->
+    <div id="auth-section" class="section card hidden">
+      <h3>Connexion à l'application</h3>
+      <p class="text-sub">Saisissez l'URL de votre instance Bookmark Manager IA et votre clé de synchronisation ou identifiant.</p>
+      
+      <div class="form-group">
+        <label for="app-url">URL de l'application</label>
+        <input type="text" id="app-url" placeholder="https://votre-app.run.app" />
+      </div>
+
+      <div class="form-group">
+        <label for="user-id">Identifiant Utilisateur (UID ou email)</label>
+        <input type="text" id="user-id" placeholder="Copier depuis vos paramètres" />
+      </div>
+
+      <div style="display: flex; gap: 8px; margin-top: 10px;">
+        <button id="btn-save-auth" class="btn btn-primary" style="flex: 1;">
+          Connecter l'extension
+        </button>
+        <button id="btn-test-auth" class="btn btn-secondary" type="button" style="width: auto; padding: 9px 12px;">
+          Tester
+        </button>
+      </div>
+      <div id="auth-error" class="error-msg hidden"></div>
+    </div>
+
+    <!-- Clip Section (if logged in) -->
+    <div id="clip-section" class="section">
+      <!-- Loading tab skeleton -->
+      <div id="page-loading" class="loading-state">
+        <div class="spinner"></div>
+        <span>Capture des métadonnées de l'onglet...</span>
+      </div>
+
+      <!-- Main Clip Form -->
+      <div id="clip-form" class="card hidden">
+        <div class="field-preview">
+          <img id="preview-image" src="" alt="preview" class="preview-img hidden" />
+          <div class="preview-text">
+            <input type="text" id="clip-title" class="input-title" placeholder="Titre de la page" />
+            <span id="clip-domain" class="domain-pill">domain.com</span>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="clip-url">URL de la ressource</label>
+          <input type="text" id="clip-url" readonly class="input-readonly" />
+        </div>
+
+        <div class="form-group">
+          <label for="clip-desc">Description extraite</label>
+          <textarea id="clip-desc" rows="2" placeholder="Description ou extrait de la page"></textarea>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group col">
+            <label for="clip-category">Catégorie</label>
+            <select id="clip-category">
+              <option value="auto">⚡ Auto (Gemini IA)</option>
+              <option value="Tech & Dév">Tech & Dév</option>
+              <option value="IA & Data">IA & Data</option>
+              <option value="Design & UX">Design & UX</option>
+              <option value="Productivité & Outils">Productivité & Outils</option>
+              <option value="Business & Finance">Business & Finance</option>
+              <option value="Sciences & Éducation">Sciences & Éducation</option>
+              <option value="Veille & Ressources">Veille & Ressources</option>
+            </select>
+          </div>
+
+          <div class="form-group col">
+            <label for="clip-favorite" class="checkbox-label">
+              <input type="checkbox" id="clip-favorite" />
+              <span>Favori ⭐</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="clip-tags">Tags (séparés par virgules)</label>
+          <input type="text" id="clip-tags" placeholder="react, tutoriel, outils" />
+        </div>
+
+        <div class="form-group">
+          <label for="clip-notes">Note personnelle (optionnel)</label>
+          <input type="text" id="clip-notes" placeholder="Pourquoi ce lien m'intéresse..." />
+        </div>
+
+        <!-- Action Button -->
+        <button id="btn-clip-save" class="btn btn-primary btn-save">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+            <polyline points="17 21 17 13 7 13 7 21"/>
+            <polyline points="7 3 7 8 15 8"/>
+          </svg>
+          <span>Enregistrer & Analyser avec l'IA</span>
+        </button>
+
+        <div id="save-status" class="save-status hidden"></div>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <footer class="footer">
+      <a href="#" id="link-open-app" target="_blank">Ouvrir ma bibliothèque</a>
+      <span class="sep">•</span>
+      <a href="#" id="link-switch-auth">Paramètres</a>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

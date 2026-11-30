@@ -1,0 +1,209 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile stored in Firestore",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "displayName"]
+    },
+    "MetaToken": {
+      "title": "MetaToken",
+      "description": "OAuth / developer access token metadata for Facebook & Instagram sync",
+      "type": "object",
+      "properties": {
+        "accessToken": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "provider": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "scopes": {
+          "type": "array"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["connected", "disconnected"]
+        },
+        "userMetaName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "instagramBusinessId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["provider", "status"]
+    },
+    "SectionLock": {
+      "title": "SectionLock",
+      "description": "Password protection hash & salt for a private bookmark section",
+      "type": "object",
+      "properties": {
+        "sectionName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sectionName", "salt", "passwordHash"]
+    },
+    "BackupSettings": {
+      "title": "BackupSettings",
+      "description": "User backup preferences and Google Drive sync state",
+      "type": "object",
+      "properties": {
+        "autoDriveBackupEnabled": {
+          "type": "boolean"
+        },
+        "excludeEmbeddings": {
+          "type": "boolean"
+        },
+        "includeProtectedSections": {
+          "type": "boolean"
+        },
+        "driveFolderId": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "lastDriveBackupAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "lastDriveBackupFileName": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "lastDriveBackupCount": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["autoDriveBackupEnabled", "excludeEmbeddings", "includeProtectedSections"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Saved web bookmark with AI summary, section classification, tags, and semantic embedding",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "categoryName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "tags": {
+          "type": "array"
+        },
+        "embedding": {
+          "type": "array"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "favorite": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "url", "title", "categoryName"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Authenticated user profile document"
+    },
+    "/users/{userId}/tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/MetaToken" },
+      "description": "User Meta integration token metadata"
+    },
+    "/users/{userId}/sectionLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/SectionLock" },
+      "description": "Password-protected section lock hashes owned by the user"
+    },
+    "/users/{userId}/backupSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/BackupSettings" },
+      "description": "User Google Drive backup preferences and latest backup metadata"
+    },
+    "/links/{linkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "User-owned bookmark documents with sections, tags, summaries, and embeddings"
+    }
+  }
+}

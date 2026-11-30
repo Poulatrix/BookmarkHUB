@@ -1,0 +1,104 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  color-scheme: light;
+  --app: #f2f4f6;
+  --panel: #ffffff;
+  --ink: #161b26;
+  --mut: #7a8494;
+  --line: #e3e7ec;
+  --hov: #f6f8fa;
+  --wbg: #f1f3f6;
+  --acc: #c6f24e;
+  --accink: #161b26;
+  --sb: #ffffff;
+  --sbline: #e3e7ec;
+  --sbink: #5b6575;
+  --sbhov: #f3f5f7;
+  --ok: #15803d;
+  --okbg: #e7f6ec;
+  --ko: #dc2626;
+  --kobg: #fdecec;
+}
+
+html.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --app: #0c0a09;
+  --panel: #171310;
+  --ink: #f5efe9;
+  --mut: #988c80;
+  --line: #2a231d;
+  --hov: #1d1814;
+  --wbg: #221c17;
+  --acc: #ff7a1a;
+  --accink: #1a0d03;
+  --sb: #080605;
+  --sbline: #221c17;
+  --sbink: #a89b8e;
+  --sbhov: #15110e;
+  --ok: #4ade80;
+  --okbg: #12261a;
+  --ko: #fb7185;
+  --kobg: #2c1417;
+}
+
+@theme inline {
+  --color-app: var(--app);
+  --color-panel: var(--panel);
+  --color-ink: var(--ink);
+  --color-mut: var(--mut);
+  --color-line: var(--line);
+  --color-hov: var(--hov);
+  --color-wbg: var(--wbg);
+  --color-acc: var(--acc);
+  --color-accink: var(--accink);
+  --color-sb: var(--sb);
+  --color-sbline: var(--sbline);
+  --color-sbink: var(--sbink);
+  --color-sbhov: var(--sbhov);
+  --color-ok: var(--ok);
+  --color-okbg: var(--okbg);
+  --color-ko: var(--ko);
+  --color-kobg: var(--kobg);
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --radius-card: 10px;
+  --radius-ctl: 7px;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    background-color: var(--app);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-sans);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

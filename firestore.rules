@@ -1,0 +1,230 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Primitive Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // 3. Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
+    function isValidUser(data) {
+      return data.keys().hasAll(['email', 'displayName'])
+        && data.email is string && data.email.size() <= 320
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 120;
+    }
+
+    function isValidUserCreate(data) {
+      return isValidUser(data)
+        && data.keys().hasOnly(['email', 'displayName', 'createdAt']);
+    }
+
+    function isValidMetaToken(data) {
+      return data.keys().hasAll(['provider', 'status'])
+        && data.provider is string && data.provider.size() > 0 && data.provider.size() <= 64
+        && data.status in ['connected', 'disconnected']
+        && (!('accessToken' in data) || data.accessToken == null || (data.accessToken is string && data.accessToken.size() <= 2048))
+        && (!('scopes' in data) || data.scopes == null || (data.scopes is list && data.scopes.size() <= 20 && (data.scopes.size() == 0 || data.scopes[0] is string)))
+        && (!('userMetaName' in data) || data.userMetaName == null || (data.userMetaName is string && data.userMetaName.size() <= 120))
+        && (!('instagramBusinessId' in data) || data.instagramBusinessId == null || (data.instagramBusinessId is string && data.instagramBusinessId.size() <= 128));
+    }
+
+    function isValidMetaTokenCreate(data) {
+      return isValidMetaToken(data)
+        && data.keys().hasOnly([
+          'accessToken', 'provider', 'scopes', 'status',
+          'userMetaName', 'instagramBusinessId', 'updatedAt'
+        ]);
+    }
+
+    function isValidSectionLock(data) {
+      return data.keys().hasAll(['sectionName', 'salt', 'passwordHash'])
+        && data.keys().hasOnly(['sectionName', 'salt', 'passwordHash', 'createdAt', 'updatedAt'])
+        && data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 120
+        && data.salt is string && data.salt.size() >= 16 && data.salt.size() <= 128
+        && data.passwordHash is string && data.passwordHash.size() >= 32 && data.passwordHash.size() <= 128;
+    }
+
+    function isValidBackupSettings(data) {
+      return data.keys().hasAll(['autoDriveBackupEnabled', 'excludeEmbeddings', 'includeProtectedSections'])
+        && data.keys().hasOnly([
+          'autoDriveBackupEnabled', 'excludeEmbeddings', 'includeProtectedSections',
+          'driveFolderId', 'lastDriveBackupAt', 'lastDriveBackupFileName',
+          'lastDriveBackupCount', 'updatedAt'
+        ])
+        && data.autoDriveBackupEnabled is bool
+        && data.excludeEmbeddings is bool
+        && data.includeProtectedSections is bool
+        && (!('driveFolderId' in data) || data.driveFolderId == null || (data.driveFolderId is string && data.driveFolderId.size() <= 256))
+        && (!('lastDriveBackupAt' in data) || data.lastDriveBackupAt == null || (data.lastDriveBackupAt is string && data.lastDriveBackupAt.size() <= 64))
+        && (!('lastDriveBackupFileName' in data) || data.lastDriveBackupFileName == null || (data.lastDriveBackupFileName is string && data.lastDriveBackupFileName.size() <= 256))
+        && (!('lastDriveBackupCount' in data) || data.lastDriveBackupCount == null || (data.lastDriveBackupCount is int && data.lastDriveBackupCount >= 0 && data.lastDriveBackupCount <= 1000000));
+    }
+
+    function isValidBookmark(data) {
+      return data.keys().hasAll(['userId', 'url', 'title', 'categoryName'])
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.url is string && data.url.size() > 0 && data.url.size() <= 4096
+        && data.title is string && data.title.size() <= 1000
+        && data.categoryName is string && data.categoryName.size() > 0 && data.categoryName.size() <= 120
+        && (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 4000))
+        && (!('summary' in data) || data.summary == null || (data.summary is string && data.summary.size() <= 6000))
+        && (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 4096))
+        && (!('source' in data) || data.source == null || (data.source is string && data.source.size() <= 64))
+        && (!('favorite' in data) || data.favorite == null || data.favorite is bool)
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 4000))
+        && (!('tags' in data) || data.tags == null || (data.tags is list && data.tags.size() <= 20 && (data.tags.size() == 0 || data.tags[0] is string)))
+        && (!('embedding' in data) || data.embedding == null || (data.embedding is list && data.embedding.size() <= 4096 && (data.embedding.size() == 0 || data.embedding[0] is int || data.embedding[0] is float)));
+    }
+
+    function isValidBookmarkCreate(data) {
+      return isValidBookmark(data)
+        && data.keys().hasOnly([
+          'userId', 'url', 'title', 'description', 'summary',
+          'imageUrl', 'categoryName', 'tags', 'embedding',
+          'source', 'favorite', 'notes', 'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidBookmarkUpdate(data, prev) {
+      let changed = data.diff(prev).affectedKeys();
+      return data.keys().hasAll(['userId', 'categoryName'])
+        && data.userId is string
+        && data.userId.size() > 0
+        && data.userId.size() <= 128
+        && data.userId == prev.userId
+        && data.userId == request.auth.uid
+        && (!changed.hasAny(['url']) || (data.url is string && data.url.size() > 0 && data.url.size() <= 4096))
+        && (!changed.hasAny(['title']) || (data.title is string && data.title.size() <= 1000))
+        && (!changed.hasAny(['categoryName']) || (data.categoryName is string && data.categoryName.size() > 0 && data.categoryName.size() <= 120))
+        && (!changed.hasAny(['description']) || data.description == null || (data.description is string && data.description.size() <= 4000))
+        && (!changed.hasAny(['summary']) || data.summary == null || (data.summary is string && data.summary.size() <= 6000))
+        && (!changed.hasAny(['imageUrl']) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 4096))
+        && (!changed.hasAny(['source']) || data.source == null || (data.source is string && data.source.size() <= 64))
+        && (!changed.hasAny(['favorite']) || data.favorite == null || data.favorite is bool)
+        && (!changed.hasAny(['notes']) || data.notes == null || (data.notes is string && data.notes.size() <= 4000))
+        && (!changed.hasAny(['tags']) || data.tags == null || (data.tags is list && data.tags.size() <= 20 && (data.tags.size() == 0 || data.tags[0] is string)))
+        && (!changed.hasAny(['embedding']) || data.embedding == null || (data.embedding is list && data.embedding.size() <= 4096 && (data.embedding.size() == 0 || data.embedding[0] is int || data.embedding[0] is float)));
+    }
+
+    // 4. Users Collection & User-Owned Subcollections (PII Isolated to Owner)
+    match /users/{userId} {
+      allow list: if false;
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserCreate(incoming())
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /tokens/{tokenId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(tokenId);
+        allow create: if isOwner(userId)
+          && isValidId(tokenId)
+          && isValidMetaTokenCreate(incoming())
+          && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+        allow update: if isOwner(userId)
+          && isValidId(tokenId)
+          && isValidMetaToken(incoming())
+          && (!('updatedAt' in incoming().diff(existing()).affectedKeys()) || incoming().updatedAt == request.time)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'accessToken', 'provider', 'scopes', 'status',
+            'userMetaName', 'instagramBusinessId', 'updatedAt'
+          ]);
+      }
+
+      match /sectionLocks/{lockId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(lockId);
+        allow create: if isOwner(userId)
+          && isValidId(lockId)
+          && isValidSectionLock(incoming())
+          && (!('createdAt' in incoming()) || incoming().createdAt == request.time)
+          && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+        allow update: if isOwner(userId)
+          && isValidId(lockId)
+          && isValidSectionLock(incoming())
+          && (!('createdAt' in incoming()) || incoming().createdAt == request.time || (('createdAt' in existing()) && incoming().createdAt == existing().createdAt))
+          && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'sectionName', 'salt', 'passwordHash', 'createdAt', 'updatedAt'
+          ]);
+      }
+
+      match /backupSettings/{settingId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(settingId);
+        allow create: if isOwner(userId)
+          && isValidId(settingId)
+          && isValidBackupSettings(incoming())
+          && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+        allow update: if isOwner(userId)
+          && isValidId(settingId)
+          && isValidBackupSettings(incoming())
+          && (!('updatedAt' in incoming().diff(existing()).affectedKeys()) || incoming().updatedAt == request.time)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'autoDriveBackupEnabled', 'excludeEmbeddings', 'includeProtectedSections',
+            'driveFolderId', 'lastDriveBackupAt', 'lastDriveBackupFileName',
+            'lastDriveBackupCount', 'updatedAt'
+          ]);
+      }
+    }
+
+    // 5. Bookmarks Collection (/links/{linkId})
+    match /links/{linkId} {
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(linkId) && existing().userId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(linkId)
+        && isValidBookmarkCreate(incoming())
+        && incoming().userId == request.auth.uid
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update: if isSignedIn()
+        && isValidId(linkId)
+        && isValidBookmarkUpdate(incoming(), existing())
+        && existing().userId == request.auth.uid
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && (!('updatedAt' in incoming().diff(existing()).affectedKeys()) || incoming().updatedAt == request.time)
+        && (
+          // Action: Edit bookmark fields
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'summary', 'imageUrl',
+            'categoryName', 'tags', 'notes', 'favorite', 'source', 'updatedAt'
+          ]) ||
+          // Action: Move to section (single or batch)
+          incoming().diff(existing()).affectedKeys().hasOnly(['categoryName', 'updatedAt']) ||
+          // Action: Update tags in batch
+          incoming().diff(existing()).affectedKeys().hasOnly(['tags', 'updatedAt']) ||
+          // Action: Toggle favorite
+          incoming().diff(existing()).affectedKeys().hasOnly(['favorite', 'updatedAt'])
+        );
+      allow delete: if isSignedIn() && isValidId(linkId) && existing().userId == request.auth.uid;
+    }
+  }
+}
