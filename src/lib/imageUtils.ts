@@ -31,6 +31,7 @@ export function isFaviconOrIconUrl(imageUrl?: string): boolean {
     lower.includes("google.com/s2/favicons") ||
     lower.includes("icons.duckduckgo.com") ||
     lower.includes("favicon.ico") ||
+    lower.includes("apple-touch-icon") ||
     lower.includes("rsrc.php")
   );
 }
@@ -54,8 +55,8 @@ export function getInitialPreviewSrc(imageUrl: string | undefined, pageUrl: stri
     return buildImageProxyUrl(cleanImg, pageUrl);
   }
 
-  // Even if an older social bookmark has no imageUrl saved, try recovering it via /api/image-proxy
-  if (!cleanImg && isSocialPageUrl(pageUrl)) {
+  // Upgrade empty or generic favicon/icon-only URLs via /api/image-proxy recovery (og:image / screenshot)
+  if ((!cleanImg || isFaviconOrIconUrl(cleanImg)) && pageUrl) {
     return buildImageProxyUrl(undefined, pageUrl);
   }
 

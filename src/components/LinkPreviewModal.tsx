@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import {
   X,
   ExternalLink,
@@ -22,6 +22,7 @@ import {
   getDomainFaviconUrl,
   getInitialPreviewSrc,
   isFaviconOrIconUrl,
+  isSocialPageUrl,
 } from "../lib/imageUtils";
 
 interface LinkPreviewModalProps {
@@ -38,6 +39,7 @@ interface ScrapedPreviewData {
   description?: string;
   summary?: string;
   imageUrl?: string;
+  screenshotUrl?: string;
   author?: string;
   siteName?: string;
   articleText?: string;
@@ -210,7 +212,9 @@ export function LinkPreviewModal({
   const [imgError, setImgError] = useState(false);
   const [proxyAttempted, setProxyAttempted] = useState(false);
   const [scrapedImgAttempted, setScrapedImgAttempted] = useState(false);
+  const [screenshotAttempted, setScreenshotAttempted] = useState(false);
   const [faviconAttempted, setFaviconAttempted] = useState(false);
+  const [savedImageFailed, setSavedImageFailed] = useState(false);
   const [isSmallIcon, setIsSmallIcon] = useState(false);
   const [overrideHeroSrc, setOverrideHeroSrc] = useState<string | null>(null);
   const [iframeLoading, setIframeLoading] = useState(true);
@@ -220,6 +224,7 @@ export function LinkPreviewModal({
   const [scrapeError, setScrapeError] = useState<string | null>(null);
   const [scrapedData, setScrapedData] = useState<ScrapedPreviewData | null>(null);
   const [favoriteBusy, setFavoriteBusy] = useState(false);
+  const lastSavedPreviewRef = useRef<Record<string, string>>({});
 
   const embedInfo: EmbedResolution = bookmark
     ? getEmbeddableUrl(bookmark.url)
@@ -232,7 +237,9 @@ export function LinkPreviewModal({
     setImgError(false);
     setProxyAttempted(false);
     setScrapedImgAttempted(false);
+    setScreenshotAttempted(false);
     setFaviconAttempted(false);
+    setSavedImageFailed(false);
     setIsSmallIcon(false);
     setOverrideHeroSrc(null);
     setCopied(false);
@@ -258,7 +265,37 @@ export function LinkPreviewModal({
         }
         const json = await res.json();
         if (json?.ok && json?.data) {
-          setScrapedData(json.data);
+          const data: ScrapedPreviewData = json.data;
+          setScrapedData(data);
+
+          // Auto-save scraped image/metadata immediately if bookmark currently lacks a real preview
+          const hasRealImage =
+            Boolean(bookmark.imageUrl) && !isFaviconOrIconUrl(bookmark.imageUrl);
+          const candidateImg =
+            data.imageUrl && !isFaviconOrIconUrl(data.imageUrl)
+              ? data.imageUrl
+              : data.screenshotUrl || "";
+          const updates: Partial<Bookmark> = {};
+          if (
+            !hasRealImage &&
+            candidateImg &&
+            candidateImg !== bookmark.imageUrl &&
+            lastSavedPreviewRef.current[bookmark.id] !== candidateImg
+          ) {
+            updates.imageUrl = candidateImg;
+            lastSavedPreviewRef.current[bookmark.id] = candidateImg;
+          }
+          if (!bookmark.description && data.description) {
+            updates.description = data.description;
+          }
+          if (!bookmark.summary && data.summary) {
+            updates.summary = data.summary;
+          }
+          if (Object.keys(updates).length > 0) {
+            updateBookmarkInFirestore(bookmark.id, updates).catch((saveErr) => {
+              console.warn("Impossible de sauvegarder l'aperçu récupéré:", saveErr);
+            });
+          }
         }
       } catch (err: any) {
         if (err?.name !== "AbortError") {
@@ -296,13 +333,23 @@ export function LinkPreviewModal({
     }
   })();
 
-  const rawHeroImage = bookmark.imageUrl || scrapedData?.imageUrl || "";
+  const pageScreenshotUrl = `/api/page-screenshot?url=${encodeURIComponent(bookmark.url)}`;
+  const hasRealSavedImage =
+    Boolean(bookmark.imageUrl) && !isFaviconOrIconUrl(bookmark.imageUrl);
+  const scrapedCandidateImage =
+    scrapedData?.imageUrl && !isFaviconOrIconUrl(scrapedData.imageUrl)
+      ? scrapedData.imageUrl
+      : scrapedData?.screenshotUrl || "";
+  const rawHeroImage =
+    hasRealSavedImage && !savedImageFailed
+      ? bookmark.imageUrl
+      : scrapedCandidateImage ||
+        (!isSocialPageUrl(bookmark.url) && (scrapedData !== null || Boolean(scrapeError))
+          ? pageScreenshotUrl
+          : bookmark.imageUrl || "");
   const heroImageUrl =
     overrideHeroSrc ?? getInitialPreviewSrc(rawHeroImage, bookmark.url);
-  const heroIsIcon =
-    isSmallIcon ||
-    isFaviconOrIconUrl(heroImageUrl) ||
-    /apple-touch-icon/i.test(heroImageUrl);
+  const heroIsIcon = isSmallIcon || isFaviconOrIconUrl(heroImageUrl);
   const articleBody = scrapedData?.articleText?.trim() || "";
   const effectiveSummary = bookmark.summary || scrapedData?.summary || "";
   const effectiveDescription = bookmark.description || scrapedData?.description || "";
@@ -310,7 +357,23 @@ export function LinkPreviewModal({
     embedInfo.likelyBlocked || Boolean(scrapedData?.frameBlocked);
   const effectiveBlockReason =
     embedInfo.blockReason || scrapedData?.frameBlockReason;
-  const pageScreenshotUrl = `/api/page-screenshot?url=${encodeURIComponent(bookmark.url)}`;
+
+  const persistRecoveredImage = (candidateUrl: string) => {
+    const cleanCandidate = (candidateUrl || "").trim();
+    if (!cleanCandidate || cleanCandidate.length > 4096 || isFaviconOrIconUrl(cleanCandidate)) {
+      return;
+    }
+    const shouldSave =
+      (!hasRealSavedImage || savedImageFailed) &&
+      cleanCandidate !== bookmark.imageUrl &&
+      lastSavedPreviewRef.current[bookmark.id] !== cleanCandidate;
+
+    if (!shouldSave) return;
+    lastSavedPreviewRef.current[bookmark.id] = cleanCandidate;
+    updateBookmarkInFirestore(bookmark.id, { imageUrl: cleanCandidate }).catch((err) => {
+      console.warn("Impossible de sauvegarder l'aperçu du lien:", err);
+    });
+  };
 
   const handleCopy = async () => {
     try {
@@ -339,6 +402,12 @@ export function LinkPreviewModal({
   const handleRefreshScrape = async () => {
     setScrapeLoading(true);
     setScrapeError(null);
+    setImgError(false);
+    setOverrideHeroSrc(null);
+    setProxyAttempted(false);
+    setScrapedImgAttempted(false);
+    setScreenshotAttempted(false);
+    setFaviconAttempted(false);
     try {
       const res = await fetch("/api/scrape", {
         method: "POST",
@@ -348,7 +417,21 @@ export function LinkPreviewModal({
       if (!res.ok) throw new Error("Échec de l'extraction.");
       const json = await res.json();
       if (json?.ok && json?.data) {
-        setScrapedData(json.data);
+        const data: ScrapedPreviewData = json.data;
+        setScrapedData(data);
+        const freshImg =
+          data.imageUrl && !isFaviconOrIconUrl(data.imageUrl)
+            ? data.imageUrl
+            : data.screenshotUrl ||
+              (!isSocialPageUrl(bookmark.url) && pageScreenshotUrl.length <= 4096
+                ? pageScreenshotUrl
+                : "");
+        if (freshImg && freshImg !== bookmark.imageUrl) {
+          lastSavedPreviewRef.current[bookmark.id] = freshImg;
+          updateBookmarkInFirestore(bookmark.id, { imageUrl: freshImg }).catch((err) => {
+            console.warn("Impossible de mettre à jour l'image du lien:", err);
+          });
+        }
       }
     } catch {
       setScrapeError("Impossible d'actualiser l'aperçu de cette URL.");
@@ -525,23 +608,50 @@ export function LinkPreviewModal({
                       const { naturalWidth, naturalHeight } = e.currentTarget;
                       if (naturalWidth > 0 && naturalWidth <= 64 && naturalHeight <= 64) {
                         setIsSmallIcon(true);
+                        return;
+                      }
+                      if (heroImageUrl === pageScreenshotUrl) {
+                        persistRecoveredImage(pageScreenshotUrl);
+                      } else if (
+                        scrapedCandidateImage &&
+                        (heroImageUrl === scrapedCandidateImage ||
+                          heroImageUrl.includes(encodeURIComponent(scrapedCandidateImage)))
+                      ) {
+                        persistRecoveredImage(scrapedCandidateImage);
+                      } else if (
+                        heroImageUrl.startsWith("/api/image-proxy") &&
+                        !isSocialPageUrl(bookmark.url)
+                      ) {
+                        persistRecoveredImage(scrapedCandidateImage || pageScreenshotUrl);
                       }
                     }}
                     onError={() => {
+                      if (hasRealSavedImage && !savedImageFailed) {
+                        setSavedImageFailed(true);
+                      }
                       if (
                         !scrapedImgAttempted &&
-                        scrapedData?.imageUrl &&
-                        scrapedData.imageUrl !== bookmark.imageUrl
+                        scrapedCandidateImage &&
+                        scrapedCandidateImage !== bookmark.imageUrl
                       ) {
                         setScrapedImgAttempted(true);
                         setOverrideHeroSrc(
-                          getInitialPreviewSrc(scrapedData.imageUrl, bookmark.url)
+                          getInitialPreviewSrc(scrapedCandidateImage, bookmark.url)
                         );
                         return;
                       }
                       if (!proxyAttempted && !heroImageUrl.startsWith("/api/image-proxy")) {
                         setProxyAttempted(true);
                         setOverrideHeroSrc(buildImageProxyUrl(rawHeroImage, bookmark.url));
+                        return;
+                      }
+                      if (
+                        !screenshotAttempted &&
+                        !isSocialPageUrl(bookmark.url) &&
+                        heroImageUrl !== pageScreenshotUrl
+                      ) {
+                        setScreenshotAttempted(true);
+                        setOverrideHeroSrc(pageScreenshotUrl);
                         return;
                       }
                       if (!faviconAttempted) {
@@ -750,7 +860,12 @@ export function LinkPreviewModal({
                   <img
                     src={pageScreenshotUrl}
                     alt={`Aperçu visuel de ${bookmark.title || domain}`}
-                    onLoad={() => setScreenshotLoading(false)}
+                    onLoad={() => {
+                      setScreenshotLoading(false);
+                      if (!hasRealSavedImage && !scrapedCandidateImage) {
+                        persistRecoveredImage(pageScreenshotUrl);
+                      }
+                    }}
                     onError={() => {
                       setScreenshotLoading(false);
                       setScreenshotError(true);

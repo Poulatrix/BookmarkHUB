@@ -26,7 +26,12 @@ import {
 } from "../lib/bookmarkService";
 import { findDuplicateBookmark, normalizeBookmarkUrl } from "../lib/urlUtils";
 import { normalizeSectionPath } from "../lib/sectionUtils";
-import { getInitialPreviewSrc } from "../lib/imageUtils";
+import {
+  buildImageProxyUrl,
+  getInitialPreviewSrc,
+  isFaviconOrIconUrl,
+  isSocialPageUrl,
+} from "../lib/imageUtils";
 import { SectionSelector } from "./SectionSelector";
 
 interface AddBookmarkModalProps {
@@ -174,8 +179,18 @@ async function scrapeFallbackMetadata(
 
   const description = String(scraped?.description || "").trim();
   const summary = String(scraped?.summary || description || "").trim();
-  const imageUrl = String(scraped?.imageUrl || "").trim();
   const resolvedUrl = String(scraped?.canonicalUrl || normalizedUrl).trim();
+  let imageUrl = String(scraped?.imageUrl || "").trim();
+  if (!imageUrl || isFaviconOrIconUrl(imageUrl)) {
+    if (isSocialPageUrl(resolvedUrl)) {
+      imageUrl = "";
+    } else {
+      const snapUrl = `/api/page-screenshot?url=${encodeURIComponent(resolvedUrl)}`;
+      imageUrl =
+        String(scraped?.screenshotUrl || "").trim() ||
+        (snapUrl.length <= 4096 ? snapUrl : "");
+    }
+  }
 
   const resolvedCategory =
     normalizeSectionPath(targetSection || scraped?.sectionHint || "À classer") || "À classer";
@@ -335,6 +350,7 @@ export function AddBookmarkModal({
   const [tagInput, setTagInput] = useState("");
   const [notes, setNotes] = useState("");
   const [imageUrl, setImageUrl] = useState("");
+  const [previewImgStage, setPreviewImgStage] = useState<"initial" | "proxy" | "error">("initial");
 
   // Batch URLs state
   const [batchText, setBatchText] = useState("");
@@ -508,6 +524,7 @@ export function AddBookmarkModal({
       setSummary(data.summary || "");
       setTags(data.tags || []);
       setImageUrl(data.imageUrl || "");
+      setPreviewImgStage("initial");
       setSingleStep("preview");
     } catch (err: any) {
       console.warn("Erreur réseau lors de l'analyse du lien:", err);
@@ -562,6 +579,7 @@ export function AddBookmarkModal({
       setSummary(fallbackData.summary || "");
       setTags(fallbackData.tags || []);
       setImageUrl(fallbackData.imageUrl || "");
+      setPreviewImgStage("initial");
       setSingleStep("preview");
     } catch (err: any) {
       setSingleError(err?.message || "Impossible de préparer le lien manuellement.");
@@ -1426,20 +1444,40 @@ export function AddBookmarkModal({
               {singleStep === "preview" && (
                 <div className="space-y-4">
                   <div className="flex gap-4 items-start bg-app p-3.5 rounded-card border border-line">
-                    {imageUrl ? (
-                      <img
-                        src={getInitialPreviewSrc(imageUrl, singleAnalysis?.url || singleUrl)}
-                        alt={title}
-                        referrerPolicy="no-referrer"
-                        onError={() => setImageUrl("")}
-                        className="w-20 h-20 object-cover rounded-ctl border border-line shrink-0 bg-wbg"
-                      />
-                    ) : (
-                      <div className="w-20 h-20 rounded-ctl bg-panel border border-line flex flex-col items-center justify-center text-mut shrink-0">
-                        <ImageIcon className="w-5 h-5 mb-1" strokeWidth={1.9} />
-                        <span className="text-[10px]">Sans image</span>
-                      </div>
-                    )}
+                    {(() => {
+                      const targetUrl = singleAnalysis?.url || singleUrl;
+                      const initialSrc = getInitialPreviewSrc(imageUrl, targetUrl);
+                      const displaySrc =
+                        previewImgStage === "proxy"
+                          ? buildImageProxyUrl(imageUrl, targetUrl)
+                          : initialSrc;
+                      if (!displaySrc || previewImgStage === "error") {
+                        return (
+                          <div className="w-20 h-20 rounded-ctl bg-panel border border-line flex flex-col items-center justify-center text-mut shrink-0">
+                            <ImageIcon className="w-5 h-5 mb-1" strokeWidth={1.9} />
+                            <span className="text-[10px]">Sans image</span>
+                          </div>
+                        );
+                      }
+                      return (
+                        <img
+                          src={displaySrc}
+                          alt={title}
+                          referrerPolicy="no-referrer"
+                          onError={() => {
+                            if (
+                              previewImgStage === "initial" &&
+                              !initialSrc.startsWith("/api/image-proxy")
+                            ) {
+                              setPreviewImgStage("proxy");
+                            } else {
+                              setPreviewImgStage("error");
+                            }
+                          }}
+                          className="w-20 h-20 object-cover rounded-ctl border border-line shrink-0 bg-wbg"
+                        />
+                      );
+                    })()}
                     <div className="flex-1 min-w-0 space-y-1">
                       <span className="text-[10px] font-bold text-ink uppercase tracking-[0.06em]">
                         Source : {singleAnalysis?.source || "web"}

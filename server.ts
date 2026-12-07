@@ -838,6 +838,48 @@ app.all("/api/scrape", async (req, res) => {
   }
 });
 
+function isSocialWallHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host.includes("instagram.com") ||
+    host.includes("instagr.am") ||
+    host.includes("facebook.com") ||
+    host.includes("fb.watch") ||
+    host.includes("fb.me") ||
+    host.includes("linkedin.com")
+  );
+}
+
+async function fetchThumIoSnapshot(
+  targetUrl: string,
+  width = 1280,
+  height = 900
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const snapshotEndpoint = `https://image.thum.io/get/width/${width}/crop/${height}/noanimate/${targetUrl}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 9000);
+  try {
+    const resp = await fetch(snapshotEndpoint, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        Accept: "image/avif,image/webp,image/png,image/*,*/*;q=0.8",
+      },
+    });
+    if (!resp.ok) return null;
+    const contentType = (resp.headers.get("content-type") || "").toLowerCase();
+    if (!contentType.startsWith("image/")) return null;
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.byteLength < 1000 || buf.byteLength > 8 * 1024 * 1024) return null;
+    return { buffer: buf, contentType };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 // Server-side image proxy with automatic expired-CDN recovery for Instagram/Facebook/blocked previews
 app.get("/api/image-proxy", async (req, res) => {
   const rawImgUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
@@ -852,7 +894,7 @@ app.get("/api/image-proxy", async (req, res) => {
 
   const fetchImageBytes = async (target: URL, refererOrigin?: string) => {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    const timeoutId = setTimeout(() => controller.abort(), 4500);
     try {
       const resp = await fetch(target.toString(), {
         signal: controller.signal,
@@ -883,76 +925,130 @@ app.get("/api/image-proxy", async (req, res) => {
     }
   };
 
+  const sendImageResult = (
+    result: { buffer: Buffer; contentType: string },
+    maxAgeSeconds = 86400
+  ) => {
+    res.setHeader("Content-Type", result.contentType);
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader(
+      "Cache-Control",
+      `public, max-age=${maxAgeSeconds}, stale-while-revalidate=604800`
+    );
+    return res.send(result.buffer);
+  };
+
   try {
-    // 1. Try direct saved imageUrl first (unless it's a known generic rsrc.php icon)
+    // 1. Try direct saved imageUrl first (unless it's a generic icon/favicon we should try to upgrade)
     if (safeImgUrl && !isGenericIconUrl(safeImgUrl.toString())) {
       const directResult = await fetchImageBytes(
         safeImgUrl,
         safePageUrl ? safePageUrl.origin : safeImgUrl.origin
       );
       if (directResult) {
-        res.setHeader("Content-Type", directResult.contentType);
-        res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-        res.setHeader("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
-        return res.send(directResult.buffer);
+        return sendImageResult(directResult, 86400);
       }
     }
 
-    // 2. If direct URL failed/expired (e.g. Instagram scontent oe= expiry) or was missing, re-scrape pageUrl
+    // 2. Re-scrape pageUrl (handles expired Instagram/Facebook CDN URLs, missing images, or favicon-only links)
+    let fallbackAppleIconUrl: URL | null = null;
     if (safePageUrl) {
       try {
         const scraped = await scrapeUrlWithCheerio(safePageUrl.toString());
-        const freshUrl = scraped.imageUrl ? isAllowedPublicHttpUrl(scraped.imageUrl) : null;
-        if (
-          freshUrl &&
-          !isGenericIconUrl(freshUrl.toString()) &&
-          freshUrl.toString() !== safeImgUrl?.toString()
-        ) {
-          const freshResult = await fetchImageBytes(freshUrl, safePageUrl.origin);
+        const candidates = [scraped.imageUrl, scraped.screenshotUrl]
+          .filter((u): u is string => typeof u === "string" && u.trim().length > 0);
+
+        for (const rawCandidate of candidates) {
+          const candidateUrl = isAllowedPublicHttpUrl(rawCandidate);
+          if (!candidateUrl || candidateUrl.toString() === safeImgUrl?.toString()) continue;
+          if (isGenericIconUrl(candidateUrl.toString())) {
+            if (!fallbackAppleIconUrl && /apple-touch-icon/i.test(candidateUrl.toString())) {
+              fallbackAppleIconUrl = candidateUrl;
+            }
+            continue;
+          }
+          const freshResult = await fetchImageBytes(candidateUrl, safePageUrl.origin);
           if (freshResult) {
-            res.setHeader("Content-Type", freshResult.contentType);
-            res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-            res.setHeader("Cache-Control", "public, max-age=21600");
-            return res.send(freshResult.buffer);
+            return sendImageResult(freshResult, 21600);
           }
         }
       } catch {
-        // continue to microlink fallback
+        // continue to microlink/snapshot fallback
       }
 
-      // 3. Try Microlink metadata image as last recovery attempt
+      // 3. Try Microlink metadata + screenshot as secondary recovery attempt
       try {
+        const apiKey = process.env.MICROLINK_API_KEY;
+        const mlEndpoint = apiKey ? "https://pro.microlink.io/" : "https://api.microlink.io/";
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3000);
+        const timeoutId = setTimeout(() => controller.abort(), 3500);
         const mlResp = await fetch(
-          `https://api.microlink.io/?url=${encodeURIComponent(safePageUrl.toString())}`,
-          { signal: controller.signal }
+          `${mlEndpoint}?url=${encodeURIComponent(safePageUrl.toString())}&screenshot=true`,
+          {
+            signal: controller.signal,
+            headers: apiKey ? { "x-api-key": apiKey } : {},
+          }
         );
         clearTimeout(timeoutId);
         if (mlResp.ok) {
           const mlJson: any = await mlResp.json();
-          const mlImgRaw = mlJson?.data?.image?.url;
-          const mlImgUrl = typeof mlImgRaw === "string" ? isAllowedPublicHttpUrl(mlImgRaw) : null;
-          if (mlImgUrl && !isGenericIconUrl(mlImgUrl.toString())) {
-            const mlImgResult = await fetchImageBytes(mlImgUrl, safePageUrl.origin);
-            if (mlImgResult) {
-              res.setHeader("Content-Type", mlImgResult.contentType);
-              res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-              res.setHeader("Cache-Control", "public, max-age=21600");
-              return res.send(mlImgResult.buffer);
+          const mlCandidates = [mlJson?.data?.image?.url, mlJson?.data?.screenshot?.url]
+            .filter((u): u is string => typeof u === "string" && u.trim().length > 0);
+          for (const rawMl of mlCandidates) {
+            const mlUrl = isAllowedPublicHttpUrl(rawMl);
+            if (mlUrl && !isGenericIconUrl(mlUrl.toString())) {
+              const mlImgResult = await fetchImageBytes(mlUrl, safePageUrl.origin);
+              if (mlImgResult) {
+                return sendImageResult(mlImgResult, 21600);
+              }
             }
           }
         }
       } catch {
         // ignore microlink failure
       }
+
+      // 4. For non-social websites without og:image (or blocked by bot/CORS walls), capture live webpage snapshot
+      if (!isSocialWallHost(safePageUrl.hostname)) {
+        const snap = await fetchThumIoSnapshot(safePageUrl.toString(), 1200, 800);
+        if (snap) {
+          return sendImageResult(snap, 21600);
+        }
+      }
+
+      // 5. Last resort: apple-touch-icon if site provided one and snapshot failed
+      if (fallbackAppleIconUrl) {
+        const iconResult = await fetchImageBytes(fallbackAppleIconUrl, safePageUrl.origin);
+        if (iconResult) {
+          return sendImageResult(iconResult, 21600);
+        }
+      }
     }
 
-    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.setHeader("Cache-Control", "public, max-age=300");
     return res.status(404).json({ error: "Aperçu image indisponible." });
   } catch {
     return res.status(502).json({ error: "Erreur lors de la récupération de l'aperçu." });
   }
+});
+
+// Server-side webpage visual snapshot proxy (for iframe-blocked sites and visual card previews)
+app.get("/api/page-screenshot", async (req, res) => {
+  const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
+  const safeUrl = rawUrl ? isAllowedPublicHttpUrl(rawUrl) : null;
+  if (!safeUrl) {
+    return res.status(400).json({ error: "Paramètre 'url' invalide." });
+  }
+
+  const snap = await fetchThumIoSnapshot(safeUrl.toString(), 1280, 900);
+  if (!snap) {
+    return res.status(404).json({ error: "Capture visuelle indisponible." });
+  }
+
+  res.setHeader("Content-Type", snap.contentType);
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  res.setHeader("Cache-Control", "public, max-age=21600, stale-while-revalidate=86400");
+  return res.send(snap.buffer);
 });
 
 // Core reusable single URL analysis function
@@ -1016,9 +1112,12 @@ async function analyzeSingleUrl(inputUrl: string, targetSection?: string) {
     ) {
       imageUrl = "";
     } else {
+      const encodedSnapshotUrl = `/api/page-screenshot?url=${encodeURIComponent(normalizedUrl)}`;
       imageUrl =
         scraped.screenshotUrl ||
-        `https://www.google.com/s2/favicons?domain=${parsedUrl.hostname}&sz=128`;
+        (encodedSnapshotUrl.length <= 4096
+          ? encodedSnapshotUrl
+          : `https://www.google.com/s2/favicons?domain=${parsedUrl.hostname}&sz=128`);
     }
   }
 
@@ -1371,7 +1470,13 @@ app.post("/api/extension/clip", async (req, res) => {
       if (!finalCategory) finalCategory = heuristic.category;
       if (finalTags.length === 0) finalTags = heuristic.tags;
       finalSummary = cleanDesc || `Page enregistrée depuis ${parsedUrl.hostname}`;
-      if (!finalImageUrl) finalImageUrl = `https://www.google.com/s2/favicons?domain=${parsedUrl.hostname}&sz=128`;
+      if (!finalImageUrl) {
+        const snapUrl = `/api/page-screenshot?url=${encodeURIComponent(normalizedUrl)}`;
+        finalImageUrl =
+          snapUrl.length <= 4096
+            ? snapUrl
+            : `https://www.google.com/s2/favicons?domain=${parsedUrl.hostname}&sz=128`;
+      }
 
       // Prompt Gemini for summary
       const ai = getGeminiClient();

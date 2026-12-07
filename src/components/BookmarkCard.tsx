@@ -61,7 +61,7 @@ export function BookmarkCard({
   );
   const [faviconAttempted, setFaviconAttempted] = useState(false);
   const [isSmallIcon, setIsSmallIcon] = useState<boolean>(() =>
-    isFaviconOrIconUrl(bookmark.imageUrl)
+    isFaviconOrIconUrl(getInitialPreviewSrc(bookmark.imageUrl, bookmark.url))
   );
   const [imgError, setImgError] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -74,7 +74,7 @@ export function BookmarkCard({
     setImgSrc(next);
     setProxyAttempted(next.startsWith("/api/image-proxy"));
     setFaviconAttempted(false);
-    setIsSmallIcon(isFaviconOrIconUrl(bookmark.imageUrl));
+    setIsSmallIcon(isFaviconOrIconUrl(next));
     setImgError(false);
   }, [bookmark.id, bookmark.imageUrl, bookmark.url]);
 
@@ -224,6 +224,7 @@ export function BookmarkCard({
               <img
                 src={imgSrc}
                 alt={bookmark.title}
+                loading="lazy"
                 draggable={false}
                 referrerPolicy="no-referrer"
                 onLoad={(e) => {
