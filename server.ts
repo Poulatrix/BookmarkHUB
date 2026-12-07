@@ -948,6 +948,7 @@ app.get("/api/image-proxy", async (req, res) => {
       }
     }
 
+    res.setHeader("Cache-Control", "public, max-age=3600");
     return res.status(404).json({ error: "Aperçu image indisponible." });
   } catch {
     return res.status(502).json({ error: "Erreur lors de la récupération de l'aperçu." });
@@ -1015,7 +1016,9 @@ async function analyzeSingleUrl(inputUrl: string, targetSection?: string) {
     ) {
       imageUrl = "";
     } else {
-      imageUrl = `https://www.google.com/s2/favicons?domain=${parsedUrl.hostname}&sz=128`;
+      imageUrl =
+        scraped.screenshotUrl ||
+        `https://www.google.com/s2/favicons?domain=${parsedUrl.hostname}&sz=128`;
     }
   }
 
@@ -1235,6 +1238,7 @@ DIRECTIVES STRICTES DE QUALITÉ ET DE CLASSEMENT :
     description: (aiResult.description || "").trim().slice(0, 4000),
     summary: (aiResult.summary || "").trim().slice(0, 6000),
     imageUrl: (imageUrl || "").trim().slice(0, 4096),
+    screenshotUrl: (scraped.screenshotUrl || "").trim().slice(0, 4096),
     categoryName: (aiResult.categoryName || "Tech & Dév").trim().slice(0, 120),
     tags: aiResult.tags.slice(0, 20).map((t) => String(t).slice(0, 40)),
     embedding,

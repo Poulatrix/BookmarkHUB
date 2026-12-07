@@ -15,7 +15,10 @@ export interface ScrapedMetadata {
   urlHints?: string[];
   searchQueryHint?: string;
   isBotBlocked?: boolean;
+  frameBlocked?: boolean;
+  frameBlockReason?: string;
   rawJsonLd?: any;
+  screenshotUrl?: string;
 }
 
 const GENERIC_ICON_PATTERNS = [
@@ -357,13 +360,13 @@ async function fetchInstagramEmbedMetadata(
 // Optionnel : MICROLINK_API_KEY (variable d'environnement) pour dépasser la limite gratuite.
 async function fetchMicrolinkMetadata(
   urlStr: string
-): Promise<{ title?: string; description?: string; imageUrl?: string; author?: string; siteName?: string }> {
+): Promise<{ title?: string; description?: string; imageUrl?: string; author?: string; siteName?: string; screenshotUrl?: string }> {
   try {
     const apiKey = process.env.MICROLINK_API_KEY;
     const endpoint = apiKey ? "https://pro.microlink.io/" : "https://api.microlink.io/";
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 6000);
-    const resp = await fetch(`${endpoint}?url=${encodeURIComponent(urlStr)}`, {
+    const timeoutId = setTimeout(() => controller.abort(), 4500);
+    const resp = await fetch(`${endpoint}?url=${encodeURIComponent(urlStr)}&screenshot=true`, {
       signal: controller.signal,
       headers: apiKey ? { "x-api-key": apiKey } : {},
     });
@@ -379,10 +382,87 @@ async function fetchMicrolinkMetadata(
       imageUrl: img && !isGenericIconUrl(img) ? img : undefined,
       author: typeof d.author === "string" ? d.author : undefined,
       siteName: typeof d.publisher === "string" ? d.publisher : undefined,
+      screenshotUrl: typeof d.screenshot?.url === "string" ? d.screenshot.url : undefined,
     };
   } catch {
     return {};
   }
+}
+
+// Secours externe sans quota strict : Jina Reader extrait titre, description et texte propre (y compris pages JS/protégées).
+async function fetchJinaReaderMetadata(
+  urlStr: string
+): Promise<{ title?: string; description?: string; content?: string; imageUrl?: string }> {
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch(`https://r.jina.ai/${urlStr}`, {
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json",
+        "X-Return-Format": "markdown",
+        "X-With-Images-Summary": "true",
+      },
+    });
+    clearTimeout(timeoutId);
+    if (!resp.ok) return {};
+    const json: any = await resp.json();
+    const d = json?.data;
+    if (!d) return {};
+
+    let img = "";
+    if (d.images && typeof d.images === "object") {
+      const candidates = Object.values(d.images).filter(
+        (v): v is string => typeof v === "string" && /^https?:\/\//i.test(v) && !isGenericIconUrl(v)
+      );
+      if (candidates.length > 0) img = candidates[0];
+    }
+
+    const rawContent = typeof d.content === "string" ? d.content : "";
+    const cleanedContent = rawContent
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/#{1,6}\s*/g, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+      .slice(0, 3000);
+
+    return {
+      title: typeof d.title === "string" ? d.title.trim() : undefined,
+      description: typeof d.description === "string" ? d.description.trim() : undefined,
+      content: cleanedContent.length >= 60 ? cleanedContent : undefined,
+      imageUrl: img || undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function detectFrameBlocking(
+  headers: Headers,
+  hostname: string
+): { frameBlocked: boolean; frameBlockReason?: string } {
+  const xfo = (headers.get("x-frame-options") || "").trim().toLowerCase();
+  if (xfo === "deny" || xfo === "sameorigin" || xfo.startsWith("allow-from")) {
+    return {
+      frameBlocked: true,
+      frameBlockReason: `${hostname} interdit l'affichage intégré en iframe (X-Frame-Options: ${xfo.toUpperCase()}).`,
+    };
+  }
+
+  const csp = (headers.get("content-security-policy") || "").toLowerCase();
+  const faMatch = csp.match(/frame-ancestors\s+([^;]+)/i);
+  if (faMatch && faMatch[1]) {
+    const directive = faMatch[1].trim();
+    if (!directive.includes("*")) {
+      return {
+        frameBlocked: true,
+        frameBlockReason: `${hostname} interdit l'affichage intégré en iframe (CSP frame-ancestors).`,
+      };
+    }
+  }
+
+  return { frameBlocked: false };
 }
 
 // Specialized scraper using Cheerio and multi-strategy crawler
@@ -436,11 +516,15 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
   let rawHtml = "";
   let finalUrl = normalizedUrl;
   let isBotBlocked = false;
+  let frameBlocked = false;
+  let frameBlockReason: string | undefined;
 
+  const uaDeadline = Date.now() + 6000; // évite de dépasser la limite d'une fonction Vercel
   for (const ua of userAgents) {
+    if (Date.now() > uaDeadline) break;
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3500);
+      const timeoutId = setTimeout(() => controller.abort(), 2500);
 
       const resp = await fetch(normalizedUrl, {
         signal: controller.signal,
@@ -455,6 +539,12 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
       });
       clearTimeout(timeoutId);
 
+      const frameCheck = detectFrameBlocking(resp.headers, parsedUrl.hostname.replace(/^www\./, ""));
+      if (frameCheck.frameBlocked) {
+        frameBlocked = true;
+        frameBlockReason = frameCheck.frameBlockReason;
+      }
+
       if (resp.ok) {
         const text = await resp.text();
         finalUrl = resp.url || normalizedUrl;
@@ -465,7 +555,14 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
             text.match(/property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
             text.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] ||
             "";
-          if (quickTitle && !isBlockedSocialTitle(decodeHtmlEntities(quickTitle))) {
+          const decodedQuickTitle = decodeHtmlEntities(quickTitle);
+          const blockedChallenge =
+            (decodedQuickTitle && isBlockedSocialTitle(decodedQuickTitle)) ||
+            (isSocial && !decodedQuickTitle) ||
+            /just a moment\.\.\.|attention required!|access denied|datadome|cf-browser-verification/i.test(
+              text.slice(0, 4000)
+            );
+          if (!blockedChallenge) {
             isBotBlocked = false;
             break;
           }
@@ -512,10 +609,20 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
     }
   }
 
-  // Fallback : page bloquée ou vide -> Microlink (tous sites, pas seulement les réseaux sociaux)
-  let microlinkData: { title?: string; description?: string; imageUrl?: string; author?: string; siteName?: string } = {};
+  // Fallback : page bloquée ou vide -> Microlink + Jina Reader en parallèle
+  let microlinkData: { title?: string; description?: string; imageUrl?: string; author?: string; siteName?: string; screenshotUrl?: string } = {};
+  let microlinkAttempted = false;
+  let jinaData: { title?: string; description?: string; content?: string; imageUrl?: string } = {};
+  let jinaAttempted = false;
   if (!rawHtml || isBotBlocked) {
-    microlinkData = await fetchMicrolinkMetadata(normalizedUrl);
+    jinaAttempted = true;
+    microlinkAttempted = true;
+    const [ml, jn] = await Promise.all([
+      fetchMicrolinkMetadata(normalizedUrl),
+      fetchJinaReaderMetadata(normalizedUrl),
+    ]);
+    microlinkData = ml;
+    jinaData = jn;
   }
 
   // Load DOM using Cheerio
@@ -739,6 +846,12 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
     }
   }
 
+  // Page accessible mais sans image exploitable : on demande quand même Microlink (image + capture d'écran)
+  if (!extractedImage && !microlinkAttempted && !isSocial) {
+    microlinkAttempted = true;
+    microlinkData = await fetchMicrolinkMetadata(normalizedUrl);
+  }
+
   if ((!extractedTitle || isBlockedSocialTitle(extractedTitle)) && microlinkData.title) {
     extractedTitle = microlinkData.title;
   }
@@ -755,14 +868,23 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
     extractedImage = microlinkData.imageUrl;
   }
 
+  if (!extractedImage && microlinkData.screenshotUrl && !isSocial) {
+    extractedImage = microlinkData.screenshotUrl;
+  }
+
   if (!extractedImage && fallbackIconImage) {
     extractedImage = fallbackIconImage;
   }
 
-  // 10. Extract Clean Main Article Text
+  // 10. Extract Clean Main Article Text (preserving line breaks between blocks)
   $(
     "script, style, nav, footer, header, noscript, svg, iframe, button, form, [role='dialog'], [aria-hidden='true']"
   ).remove();
+
+  // Add newlines before/after block elements so adjacent headings/prices/labels don't mash together
+  $("p, h1, h2, h3, h4, h5, h6, li, blockquote, br, tr, article, section").each((_, el) => {
+    $(el).append("\n");
+  });
 
   let articleText = "";
   const contentSelectors = [
@@ -779,7 +901,11 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
   for (const selector of contentSelectors) {
     const el = $(selector);
     if (el.length > 0) {
-      const text = el.text().replace(/\s+/g, " ").trim();
+      const text = el
+        .text()
+        .replace(/[ \t]+/g, " ")
+        .replace(/\n\s*\n+/g, "\n")
+        .trim();
       if (text.length > 80) {
         articleText = text;
         break;
@@ -796,13 +922,35 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
       }
     });
     if (paragraphs.length > 0) {
-      articleText = paragraphs.slice(0, 15).join(" \n");
+      articleText = paragraphs.slice(0, 20).join("\n");
     } else {
-      articleText = $("body").text().replace(/\s+/g, " ").trim();
+      articleText = $("body")
+        .text()
+        .replace(/[ \t]+/g, " ")
+        .replace(/\n\s*\n+/g, "\n")
+        .trim();
     }
   }
 
   articleText = decodeHtmlEntities(articleText).slice(0, 3000);
+
+  // If articleText is empty/very short or noisy on a non-social SPA/e-commerce page, try Jina Reader
+  if (!jinaAttempted && articleText.length < 180) {
+    jinaData = await fetchJinaReaderMetadata(normalizedUrl);
+  }
+
+  if ((!extractedTitle || isBlockedSocialTitle(extractedTitle)) && jinaData.title) {
+    extractedTitle = jinaData.title;
+  }
+  if ((!extractedDesc || isBlockedSocialTitle(extractedDesc)) && jinaData.description) {
+    extractedDesc = jinaData.description;
+  }
+  if (!extractedImage && jinaData.imageUrl) {
+    extractedImage = jinaData.imageUrl;
+  }
+  if (jinaData.content && (articleText.length < 180 || isBlockedSocialTitle(articleText))) {
+    articleText = jinaData.content;
+  }
 
   // Clean titles & descriptions
   let cleanTitle = cleanSocialMediaNoise(extractedTitle);
@@ -842,6 +990,9 @@ export async function scrapeUrlWithCheerio(urlStr: string): Promise<ScrapedMetad
     urlHints,
     searchQueryHint,
     isBotBlocked,
+    frameBlocked,
+    frameBlockReason,
     rawJsonLd: parsedJsonLd,
+    screenshotUrl: microlinkData.screenshotUrl,
   };
 }

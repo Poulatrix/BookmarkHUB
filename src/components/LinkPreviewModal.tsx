@@ -38,7 +38,11 @@ interface ScrapedPreviewData {
   description?: string;
   summary?: string;
   imageUrl?: string;
+  author?: string;
+  siteName?: string;
   articleText?: string;
+  frameBlocked?: boolean;
+  frameBlockReason?: string;
 }
 
 interface EmbedResolution {
@@ -205,10 +209,13 @@ export function LinkPreviewModal({
   const [copied, setCopied] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [proxyAttempted, setProxyAttempted] = useState(false);
+  const [scrapedImgAttempted, setScrapedImgAttempted] = useState(false);
   const [faviconAttempted, setFaviconAttempted] = useState(false);
   const [isSmallIcon, setIsSmallIcon] = useState(false);
   const [overrideHeroSrc, setOverrideHeroSrc] = useState<string | null>(null);
   const [iframeLoading, setIframeLoading] = useState(true);
+  const [screenshotLoading, setScreenshotLoading] = useState(true);
+  const [screenshotError, setScreenshotError] = useState(false);
   const [scrapeLoading, setScrapeLoading] = useState(false);
   const [scrapeError, setScrapeError] = useState<string | null>(null);
   const [scrapedData, setScrapedData] = useState<ScrapedPreviewData | null>(null);
@@ -224,6 +231,7 @@ export function LinkPreviewModal({
     const resolved = getEmbeddableUrl(bookmark.url);
     setImgError(false);
     setProxyAttempted(false);
+    setScrapedImgAttempted(false);
     setFaviconAttempted(false);
     setIsSmallIcon(false);
     setOverrideHeroSrc(null);
@@ -231,6 +239,8 @@ export function LinkPreviewModal({
     setScrapedData(null);
     setScrapeError(null);
     setIframeLoading(true);
+    setScreenshotLoading(true);
+    setScreenshotError(false);
     setActiveTab(resolved.embedKind !== "none" ? "iframe" : "reader");
 
     const controller = new AbortController();
@@ -289,8 +299,18 @@ export function LinkPreviewModal({
   const rawHeroImage = bookmark.imageUrl || scrapedData?.imageUrl || "";
   const heroImageUrl =
     overrideHeroSrc ?? getInitialPreviewSrc(rawHeroImage, bookmark.url);
-  const heroIsIcon = isSmallIcon || isFaviconOrIconUrl(heroImageUrl);
+  const heroIsIcon =
+    isSmallIcon ||
+    isFaviconOrIconUrl(heroImageUrl) ||
+    /apple-touch-icon/i.test(heroImageUrl);
   const articleBody = scrapedData?.articleText?.trim() || "";
+  const effectiveSummary = bookmark.summary || scrapedData?.summary || "";
+  const effectiveDescription = bookmark.description || scrapedData?.description || "";
+  const effectiveLikelyBlocked =
+    embedInfo.likelyBlocked || Boolean(scrapedData?.frameBlocked);
+  const effectiveBlockReason =
+    embedInfo.blockReason || scrapedData?.frameBlockReason;
+  const pageScreenshotUrl = `/api/page-screenshot?url=${encodeURIComponent(bookmark.url)}`;
 
   const handleCopy = async () => {
     try {
@@ -364,13 +384,19 @@ export function LinkPreviewModal({
                 {bookmark.categoryName || "Général"}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="truncate">{domain}</span>
+              <span className="truncate">{scrapedData?.siteName || domain}</span>
+              {scrapedData?.author && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate">{scrapedData.author}</span>
+                </>
+              )}
             </div>
             <h2
               id="link-preview-title"
               className="text-[16px] sm:text-[18px] font-bold text-ink leading-snug line-clamp-1"
             >
-              {bookmark.title}
+              {bookmark.title || scrapedData?.title || domain}
             </h2>
           </div>
 
@@ -502,6 +528,17 @@ export function LinkPreviewModal({
                       }
                     }}
                     onError={() => {
+                      if (
+                        !scrapedImgAttempted &&
+                        scrapedData?.imageUrl &&
+                        scrapedData.imageUrl !== bookmark.imageUrl
+                      ) {
+                        setScrapedImgAttempted(true);
+                        setOverrideHeroSrc(
+                          getInitialPreviewSrc(scrapedData.imageUrl, bookmark.url)
+                        );
+                        return;
+                      }
                       if (!proxyAttempted && !heroImageUrl.startsWith("/api/image-proxy")) {
                         setProxyAttempted(true);
                         setOverrideHeroSrc(buildImageProxyUrl(rawHeroImage, bookmark.url));
@@ -560,18 +597,20 @@ export function LinkPreviewModal({
             </div>
 
             {/* AI Summary & Description */}
-            {(bookmark.summary || bookmark.description) && (
+            {(effectiveSummary || effectiveDescription) && (
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-mut uppercase tracking-[0.06em]">
                   <Sparkles className="w-3.5 h-3.5 text-ink dark:text-acc" strokeWidth={1.9} />
-                  <span>Résumé & Synthèse IA</span>
+                  <span>
+                    {bookmark.summary ? "Résumé & Synthèse IA" : "Description de la page"}
+                  </span>
                 </div>
-                {bookmark.summary && (
-                  <p className="text-[13.5px] text-ink leading-relaxed">{bookmark.summary}</p>
+                {effectiveSummary && (
+                  <p className="text-[13.5px] text-ink leading-relaxed">{effectiveSummary}</p>
                 )}
-                {bookmark.description && bookmark.description !== bookmark.summary && (
+                {effectiveDescription && effectiveDescription !== effectiveSummary && (
                   <p className="text-[12.5px] text-mut leading-relaxed">
-                    {bookmark.description}
+                    {effectiveDescription}
                   </p>
                 )}
               </div>
@@ -625,9 +664,9 @@ export function LinkPreviewModal({
                 <div className="p-4 rounded-card bg-app border border-line text-[12px] text-mut flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <span>
                     {scrapeError ||
-                      "Aucun texte long extractible automatiquement pour cette URL."}
+                      "Aucun texte long extractible automatiquement pour cette URL (les métadonnées disponibles restent affichées ci-dessus)."}
                   </span>
-                  {embedInfo.likelyBlocked ? (
+                  {effectiveLikelyBlocked ? (
                     <a
                       href={bookmark.url}
                       target="_blank"
@@ -655,41 +694,108 @@ export function LinkPreviewModal({
               )}
             </div>
           </div>
-        ) : embedInfo.likelyBlocked ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 bg-app text-center">
-            <div className="max-w-md space-y-4">
-              <div className="w-12 h-12 rounded-ctl bg-wbg border border-line text-ink flex items-center justify-center mx-auto">
-                <ShieldAlert className="w-6 h-6" strokeWidth={1.9} />
+        ) : embedInfo.embedKind === "none" && scrapeLoading && !scrapedData ? (
+          <div className="flex-1 flex flex-col items-center justify-center p-6 bg-app gap-3">
+            <Loader2 className="w-6 h-6 animate-spin text-ink dark:text-acc" strokeWidth={1.9} />
+            <span className="text-[12px] text-mut">
+              Vérification de la compatibilité d&apos;affichage intégré de {domain}...
+            </span>
+          </div>
+        ) : effectiveLikelyBlocked ? (
+          embedInfo.embedKind === "none" && !screenshotError ? (
+            <div className="flex-1 flex flex-col bg-app overflow-hidden">
+              <div className="px-4 py-2 border-b border-line bg-wbg text-[11px] text-mut flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <ShieldAlert className="w-3.5 h-3.5 text-ink shrink-0" strokeWidth={1.9} />
+                  <span className="truncate">
+                    {effectiveBlockReason || `${domain} bloque l'iframe interactif`} — Aperçu visuel généré automatiquement.
+                  </span>
+                </span>
+                <div className="flex items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("reader")}
+                    className="text-ink hover:underline font-medium cursor-pointer whitespace-nowrap"
+                  >
+                    Aperçu enrichi
+                  </button>
+                  <a
+                    href={bookmark.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-ink hover:underline inline-flex items-center gap-1 whitespace-nowrap font-bold"
+                  >
+                    <span>Ouvrir sur {domain}</span>
+                    <ExternalLink className="w-3 h-3" strokeWidth={1.9} />
+                  </a>
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <h3 className="text-[16px] font-bold text-ink">
-                  Affichage intégré bloqué par {domain}
-                </h3>
-                <p className="text-[13px] text-mut leading-relaxed">
-                  {embedInfo.blockReason ||
-                    `${domain} n'autorise pas le chargement de cette page dans une fenêtre intégrée (ERR_BLOCKED_BY_RESPONSE).`}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+
+              <div className="relative flex-1 w-full overflow-y-auto bg-app p-3 sm:p-5 flex justify-center items-start">
+                {screenshotLoading && (
+                  <div className="absolute inset-0 bg-app flex flex-col items-center justify-center gap-2 z-10">
+                    <Loader2 className="w-6 h-6 animate-spin text-ink dark:text-acc" strokeWidth={1.9} />
+                    <span className="text-[12px] text-mut">
+                      Capture de la page {domain} en cours...
+                    </span>
+                  </div>
+                )}
                 <a
                   href={bookmark.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="px-4 py-2 rounded-ctl bg-acc text-accink hover:opacity-90 text-[12px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-opacity"
+                  title={`Ouvrir ${domain} dans un nouvel onglet`}
+                  className="block w-full max-w-4xl rounded-card overflow-hidden border border-line bg-panel hover:opacity-95 transition-opacity"
                 >
-                  <span>Ouvrir sur {domain}</span>
-                  <ExternalLink className="w-3.5 h-3.5" strokeWidth={1.9} />
+                  <img
+                    src={pageScreenshotUrl}
+                    alt={`Aperçu visuel de ${bookmark.title || domain}`}
+                    onLoad={() => setScreenshotLoading(false)}
+                    onError={() => {
+                      setScreenshotLoading(false);
+                      setScreenshotError(true);
+                    }}
+                    className="w-full h-auto block"
+                  />
                 </a>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("reader")}
-                  className="px-4 py-2 rounded-ctl bg-panel hover:bg-hov border border-line text-ink text-[12px] font-semibold whitespace-nowrap transition-colors cursor-pointer"
-                >
-                  Revenir à l'aperçu enrichi
-                </button>
               </div>
             </div>
-          </div>
+          ) : (
+            <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 bg-app text-center">
+              <div className="max-w-md space-y-4">
+                <div className="w-12 h-12 rounded-ctl bg-wbg border border-line text-ink flex items-center justify-center mx-auto">
+                  <ShieldAlert className="w-6 h-6" strokeWidth={1.9} />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="text-[16px] font-bold text-ink">
+                    Affichage intégré bloqué par {domain}
+                  </h3>
+                  <p className="text-[13px] text-mut leading-relaxed">
+                    {effectiveBlockReason ||
+                      `${domain} n'autorise pas le chargement de cette page dans une fenêtre intégrée (ERR_BLOCKED_BY_RESPONSE).`}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                  <a
+                    href={bookmark.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 rounded-ctl bg-acc text-accink hover:opacity-90 text-[12px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-opacity"
+                  >
+                    <span>Ouvrir sur {domain}</span>
+                    <ExternalLink className="w-3.5 h-3.5" strokeWidth={1.9} />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("reader")}
+                    className="px-4 py-2 rounded-ctl bg-panel hover:bg-hov border border-line text-ink text-[12px] font-semibold whitespace-nowrap transition-colors cursor-pointer"
+                  >
+                    Revenir à l'aperçu enrichi
+                  </button>
+                </div>
+              </div>
+            </div>
+          )
         ) : (
           <div className="flex-1 flex flex-col bg-app overflow-hidden">
             <div className="px-4 py-2 border-b border-line bg-wbg text-[11px] text-mut flex flex-wrap items-center justify-between gap-2 shrink-0">
