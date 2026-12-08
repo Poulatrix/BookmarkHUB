@@ -19,7 +19,11 @@ import {
   Sparkles,
   LogOut,
   FolderOpen,
+  History,
+  Tag,
+  CheckCircle2,
 } from "lucide-react";
+import { APP_RELEASES, APP_VERSION, ChangelogEntryType } from "../lib/changelog";
 import { Bookmark, SectionLock } from "../types";
 import {
   BackupSettings,
@@ -61,7 +65,25 @@ interface SettingsModalProps {
   onNotify: (type: "success" | "error", message: string) => void;
 }
 
-type SettingsTab = "drive" | "local";
+type SettingsTab = "drive" | "local" | "version";
+
+const CHANGE_TYPE_META: Record<
+  ChangelogEntryType,
+  { label: string; badgeClass: string }
+> = {
+  feature: {
+    label: "Nouveauté",
+    badgeClass: "bg-okbg text-ok border-ok/30",
+  },
+  improvement: {
+    label: "Amélioration",
+    badgeClass: "bg-wbg text-ink border-line",
+  },
+  fix: {
+    label: "Correctif",
+    badgeClass: "bg-panel text-mut border-line",
+  },
+};
 
 function formatDisplayDate(iso?: string): string {
   if (!iso) return "Date inconnue";
@@ -70,6 +92,14 @@ function formatDisplayDate(iso?: string): string {
   return new Intl.DateTimeFormat("fr-FR", {
     dateStyle: "medium",
     timeStyle: "short",
+  }).format(d);
+}
+
+function formatReleaseDate(dateStr: string): string {
+  const d = new Date(`${dateStr}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return new Intl.DateTimeFormat("fr-FR", {
+    dateStyle: "long",
   }).format(d);
 }
 
@@ -500,14 +530,14 @@ export function SettingsModal({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-5 pt-3 border-b border-line bg-app flex items-center gap-2 shrink-0">
+        <div className="px-5 pt-3 border-b border-line bg-app flex items-center gap-2 shrink-0 overflow-x-auto">
           <button
             type="button"
             onClick={() => {
               setActiveTab("drive");
               setLocalError(null);
             }}
-            className={`px-3.5 py-2 text-xs font-bold rounded-t-ctl border-b-2 flex items-center gap-1.5 transition-colors cursor-pointer ${
+            className={`px-3.5 py-2 text-xs font-bold rounded-t-ctl border-b-2 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               activeTab === "drive"
                 ? "border-ink text-ink bg-panel"
                 : "border-transparent text-mut hover:text-ink"
@@ -523,7 +553,7 @@ export function SettingsModal({
               setActiveTab("local");
               setLocalError(null);
             }}
-            className={`px-3.5 py-2 text-xs font-bold rounded-t-ctl border-b-2 flex items-center gap-1.5 transition-colors cursor-pointer ${
+            className={`px-3.5 py-2 text-xs font-bold rounded-t-ctl border-b-2 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               activeTab === "local"
                 ? "border-ink text-ink bg-panel"
                 : "border-transparent text-mut hover:text-ink"
@@ -531,6 +561,22 @@ export function SettingsModal({
           >
             <HardDriveDownload className="w-3.5 h-3.5" strokeWidth={2} />
             <span>Exporter & Réimporter</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("version");
+              setLocalError(null);
+            }}
+            className={`px-3.5 py-2 text-xs font-bold rounded-t-ctl border-b-2 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              activeTab === "version"
+                ? "border-ink text-ink bg-panel"
+                : "border-transparent text-mut hover:text-ink"
+            }`}
+          >
+            <History className="w-3.5 h-3.5" strokeWidth={2} />
+            <span>Statut de version</span>
           </button>
         </div>
 
@@ -1135,13 +1181,106 @@ export function SettingsModal({
               </div>
             </div>
           )}
+          {/* TAB 3: VERSION STATUS & CHANGELOG */}
+          {activeTab === "version" && (
+            <div className="space-y-4">
+              {/* Current Version Status Card */}
+              <div className="p-4 rounded-card bg-app border border-line flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] bg-acc text-accink text-xs font-extrabold tabular-nums">
+                      <Tag className="w-3 h-3" strokeWidth={2.2} />
+                      <span>v{APP_VERSION}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] bg-okbg border border-ok/30 text-ok text-[11px] font-bold">
+                      <CheckCircle2 className="w-3 h-3" strokeWidth={2.2} />
+                      <span>Version active</span>
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] text-mut">
+                    Base de suivi initialisée en version <strong className="text-ink">{APP_VERSION}</strong> · Toutes les prochaines évolutions de l&apos;application seront journalisées ci-dessous.
+                  </p>
+                </div>
+
+                <div className="text-right text-[11px] text-mut tabular-nums shrink-0">
+                  <div>
+                    <strong className="text-ink">{APP_RELEASES.length}</strong>{" "}
+                    {APP_RELEASES.length > 1 ? "versions publiées" : "version publiée"}
+                  </div>
+                  <div>
+                    <strong className="text-ink">{bookmarks.length}</strong>{" "}
+                    {bookmarks.length > 1 ? "liens enregistrés" : "lien enregistré"}
+                  </div>
+                </div>
+              </div>
+
+              {/* Release History Timeline */}
+              <div className="space-y-3">
+                <div className="text-[11px] font-bold text-mut uppercase tracking-[0.06em] flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5" strokeWidth={1.9} />
+                  <span>Historique des changements</span>
+                </div>
+
+                {APP_RELEASES.map((release) => (
+                  <div
+                    key={release.version}
+                    className="p-4 rounded-card bg-app border border-line space-y-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-line">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-extrabold text-ink tabular-nums">
+                            v{release.version}
+                          </span>
+                          <span className="text-xs font-bold text-ink">· {release.title}</span>
+                          {release.status === "current" && (
+                            <span className="px-1.5 py-0.5 rounded-[4px] bg-okbg text-ok border border-ok/30 text-[10px] font-bold">
+                              Actuelle
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11.5px] text-mut leading-relaxed">{release.summary}</p>
+                      </div>
+                      <span className="text-[11px] text-mut tabular-nums shrink-0 flex items-center gap-1">
+                        <Clock className="w-3 h-3" strokeWidth={1.9} />
+                        <span>{formatReleaseDate(release.date)}</span>
+                      </span>
+                    </div>
+
+                    <ul className="space-y-2">
+                      {release.changes.map((change, idx) => {
+                        const meta = CHANGE_TYPE_META[change.type];
+                        return (
+                          <li
+                            key={`${release.version}-${idx}`}
+                            className="flex items-start gap-2.5 text-xs text-ink leading-relaxed"
+                          >
+                            <span
+                              className={`mt-0.5 px-1.5 py-0.5 rounded-[4px] border text-[10px] font-bold shrink-0 ${meta.badgeClass}`}
+                            >
+                              {meta.label}
+                            </span>
+                            <span className="flex-1 min-w-0">{change.label}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer */}
         <div className="px-5 py-3 border-t border-line bg-app flex items-center justify-between gap-3 shrink-0">
-          <span className="text-[11px] text-mut">
-            Compte : <strong className="text-ink">{userEmail || "Session démo"}</strong>
-          </span>
+          <div className="flex items-center gap-2 min-w-0 text-[11px] text-mut">
+            <span className="truncate">
+              Compte : <strong className="text-ink">{userEmail || "Session démo"}</strong>
+            </span>
+            <span className="text-line shrink-0">·</span>
+            <span className="font-semibold text-ink tabular-nums shrink-0">v{APP_VERSION}</span>
+          </div>
           <button
             type="button"
             disabled={isBusy}

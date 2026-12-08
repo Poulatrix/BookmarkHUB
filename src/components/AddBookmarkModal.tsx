@@ -494,15 +494,33 @@ export function AddBookmarkModal({
       });
 
       if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
+        const rawErrText = await res.text().catch(() => "");
+        let errorData: any = {};
+        if (rawErrText) {
+          try {
+            errorData = JSON.parse(rawErrText);
+          } catch {
+            errorData = {};
+          }
+        }
         const errCode =
           typeof errorData?.code === "string"
             ? errorData.code
             : res.status === 403
             ? "PERMISSION_DENIED"
             : null;
+        const cleanPlainError =
+          !errorData?.error && rawErrText && !/^\s*</.test(rawErrText)
+            ? rawErrText.trim().slice(0, 220)
+            : "";
         setSingleErrorCode(errCode);
-        setSingleError(errorData.error || `Échec de l'analyse du lien (HTTP ${res.status}).`);
+        setSingleError(
+          errorData?.error ||
+            cleanPlainError ||
+            (res.status === 403
+              ? "Accès refusé par l'API Gemini (HTTP 403 PERMISSION_DENIED). Vérifiez ou remplacez la clé API dans Settings > Secrets."
+              : `Échec de l'analyse du lien (HTTP ${res.status}). Vous pouvez réessayer ou ajouter le lien sans IA.`)
+        );
         setSingleStep("idle");
         return;
       }
@@ -720,10 +738,24 @@ export function AddBookmarkModal({
         });
 
         if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
+          const rawErrText = await res.text().catch(() => "");
+          let errData: any = {};
+          if (rawErrText) {
+            try {
+              errData = JSON.parse(rawErrText);
+            } catch {
+              errData = {};
+            }
+          }
+          const cleanPlainError =
+            !errData?.error && rawErrText && !/^\s*</.test(rawErrText)
+              ? rawErrText.trim().slice(0, 220)
+              : "";
           const errMsg =
-            errData.error || `Impossible d'analyser cette URL (HTTP ${res.status}).`;
-          const errCode = typeof errData.code === "string" ? errData.code : undefined;
+            errData?.error ||
+            cleanPlainError ||
+            `Impossible d'analyser cette URL (HTTP ${res.status}).`;
+          const errCode = typeof errData?.code === "string" ? errData.code : undefined;
 
           if (isFatalAiKeyError(res.status, errCode, errMsg)) {
             setBatchGlobalError(errMsg);

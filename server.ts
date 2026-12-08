@@ -2,7 +2,7 @@ import express from "express";
 import path from "path";
 import { GoogleGenAI, Type } from "@google/genai";
 import "dotenv/config";
-import { scrapeUrlWithCheerio, ScrapedMetadata, isGenericIconUrl } from "./src/server/scraper";
+import { scrapeUrlWithCheerio, ScrapedMetadata, isGenericIconUrl } from "./src/server/scraper.js";
 
 const app = express();
 const PORT = 3000;
@@ -29,8 +29,10 @@ app.get("/api/extension/ping", (_req, res) => {
 app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
+    status: "ok",
     runtime: process.env.VERCEL ? "vercel" : "node",
     aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    timestamp: new Date().toISOString(),
   });
 });
 
@@ -52,12 +54,28 @@ function classifyGeminiError(err: any): GeminiUpstreamError {
     return err;
   }
 
-  const rawMsg = String(err?.message || "");
-  const status = Number(err?.status || err?.code || 0);
+  let rawMsg = String(err?.message || err?.error?.message || "").trim();
+  let parsedStatus = Number(err?.status || err?.statusCode || err?.error?.code || err?.code || 0);
+  let parsedCodeStr = String(err?.error?.status || err?.code || "").toUpperCase();
+
+  // @google/genai often serializes the upstream JSON error inside err.message
+  if (rawMsg.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawMsg);
+      const inner = parsed?.error || parsed;
+      if (inner?.message) rawMsg = String(inner.message);
+      if (inner?.code && !parsedStatus) parsedStatus = Number(inner.code) || 0;
+      if (inner?.status) parsedCodeStr = String(inner.status).toUpperCase();
+    } catch {
+      // keep rawMsg as is
+    }
+  }
+
   const lower = rawMsg.toLowerCase();
 
   if (
-    status === 403 ||
+    parsedStatus === 403 ||
+    parsedCodeStr === "PERMISSION_DENIED" ||
     lower.includes("permission_denied") ||
     lower.includes("reported as leaked") ||
     lower.includes("403")
@@ -70,8 +88,10 @@ function classifyGeminiError(err: any): GeminiUpstreamError {
   }
 
   if (
-    status === 400 &&
-    (lower.includes("api_key_invalid") || lower.includes("api key not valid"))
+    (parsedStatus === 400 &&
+      (lower.includes("api_key_invalid") || lower.includes("api key not valid"))) ||
+    lower.includes("api_key_invalid") ||
+    lower.includes("api key not valid")
   ) {
     return new GeminiUpstreamError(
       400,
@@ -80,16 +100,9 @@ function classifyGeminiError(err: any): GeminiUpstreamError {
     );
   }
 
-  if (lower.includes("api_key_invalid") || lower.includes("api key not valid")) {
-    return new GeminiUpstreamError(
-      400,
-      "API_KEY_INVALID",
-      "La clé API Gemini configurée côté serveur est invalide (400 API_KEY_INVALID). Veuillez la vérifier dans le panneau Settings > Secrets."
-    );
-  }
-
   if (
-    status === 429 ||
+    parsedStatus === 429 ||
+    parsedCodeStr === "RESOURCE_EXHAUSTED" ||
     lower.includes("resource_exhausted") ||
     lower.includes("quota") ||
     lower.includes("429")
@@ -101,7 +114,12 @@ function classifyGeminiError(err: any): GeminiUpstreamError {
     );
   }
 
-  if (status === 404 || lower.includes("not_found") || lower.includes("no longer available")) {
+  if (
+    parsedStatus === 404 ||
+    parsedCodeStr === "NOT_FOUND" ||
+    lower.includes("not_found") ||
+    lower.includes("no longer available")
+  ) {
     return new GeminiUpstreamError(
       404,
       "NOT_FOUND",
@@ -109,9 +127,27 @@ function classifyGeminiError(err: any): GeminiUpstreamError {
     );
   }
 
+  if (
+    parsedStatus === 500 ||
+    parsedStatus === 502 ||
+    parsedStatus === 503 ||
+    parsedStatus === 504 ||
+    parsedCodeStr === "INTERNAL" ||
+    parsedCodeStr === "UNAVAILABLE" ||
+    parsedCodeStr === "DEADLINE_EXCEEDED"
+  ) {
+    return new GeminiUpstreamError(
+      502,
+      parsedCodeStr || "UPSTREAM_ERROR",
+      rawMsg
+        ? `Le service Gemini est temporairement indisponible (${rawMsg}). Réessayez dans un instant ou utilisez « Ajouter quand même (sans IA) ».`
+        : "Le service Gemini a rencontré une erreur interne temporaire. Réessayez dans un instant ou utilisez « Ajouter quand même (sans IA) »."
+    );
+  }
+
   return new GeminiUpstreamError(
-    status >= 400 && status < 600 ? status : 502,
-    "UPSTREAM_ERROR",
+    parsedStatus >= 400 && parsedStatus < 600 ? parsedStatus : 502,
+    parsedCodeStr || "UPSTREAM_ERROR",
     rawMsg || "Erreur lors de la communication avec l'API Gemini."
   );
 }
@@ -812,11 +848,6 @@ function extractMetaFromHtml(html: string, urlStr: string) {
   };
 }
 
-// API Health check
-app.get("/api/health", (_req, res) => {
-  res.json({ status: "ok", timestamp: new Date().toISOString() });
-});
-
 // Dedicated server-side scraping endpoint for inspection and external tools
 app.all("/api/scrape", async (req, res) => {
   const targetUrl = (req.body?.url || req.query?.url) as string;
@@ -1061,7 +1092,7 @@ async function analyzeSingleUrl(inputUrl: string, targetSection?: string) {
         : `https://${inputUrl}`
     );
   } catch {
-    throw new Error(`Format d'URL invalide : "${inputUrl}"`);
+    throw new GeminiUpstreamError(400, "INVALID_URL", `Format d'URL invalide : "${inputUrl}"`);
   }
 
   const normalizedUrl = parsedUrl.toString();
@@ -1348,9 +1379,9 @@ DIRECTIVES STRICTES DE QUALITÉ ET DE CLASSEMENT :
 // Analyze Link endpoint: single URL analysis
 app.post("/api/analyze-link", async (req, res) => {
   try {
-    const { url, targetSection } = req.body;
-    if (!url || typeof url !== "string") {
-      res.status(400).json({ error: "L'URL est requise et doit être valide." });
+    const { url, targetSection } = req.body || {};
+    if (!url || typeof url !== "string" || !url.trim()) {
+      res.status(400).json({ error: "L'URL est requise et doit être valide.", code: "INVALID_URL" });
       return;
     }
 
@@ -1360,9 +1391,10 @@ app.post("/api/analyze-link", async (req, res) => {
     );
     res.json(result);
   } catch (error: any) {
+    console.error("[POST /api/analyze-link] error:", error);
     const classified = classifyGeminiError(error);
-    const status = error instanceof GeminiUpstreamError ? error.status : (classified.status !== 502 ? classified.status : 500);
-    const message = error instanceof GeminiUpstreamError ? error.message : (error?.message || "Échec de l'analyse du lien avec l'IA.");
+    const status = error instanceof GeminiUpstreamError ? error.status : classified.status;
+    const message = error instanceof GeminiUpstreamError ? error.message : classified.message;
     res.status(status).json({ error: message, code: error?.code || classified.code });
   }
 });
@@ -1773,9 +1805,26 @@ Consignes :
 
     res.json({ answer: geminiResponse.text || "Je n'ai pas pu générer de réponse." });
   } catch (error: any) {
-    const status = error instanceof GeminiUpstreamError ? error.status : 500;
-    res.status(status).json({ error: error?.message || "Échec de la réponse de l'assistant IA.", code: error?.code });
+    const classified = classifyGeminiError(error);
+    const status = error instanceof GeminiUpstreamError ? error.status : classified.status;
+    res.status(status).json({ error: classified.message || "Échec de la réponse de l'assistant IA.", code: error?.code || classified.code });
   }
+});
+
+// Ensure any unhandled Express/middleware errors on /api/* always return clean JSON instead of HTML 500
+app.use("/api", (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error("[API unhandled error]", err);
+  const classified = classifyGeminiError(err);
+  const status =
+    err?.statusCode && err.statusCode >= 400 && err.statusCode < 600
+      ? err.statusCode
+      : err instanceof GeminiUpstreamError
+      ? err.status
+      : 500;
+  res.status(status).json({
+    error: err?.message || classified.message || "Erreur serveur interne lors du traitement de la requête.",
+    code: err?.code || classified.code || "INTERNAL_ERROR",
+  });
 });
 
 // Start Express server and mount Vite middleware (skipped in Vercel serverless runtime)
